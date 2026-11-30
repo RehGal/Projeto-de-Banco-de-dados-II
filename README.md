@@ -388,6 +388,117 @@ Todos os testes do M4 passaram com sucesso!
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 
+## Tópico 1 — Executor e filtro
+
+O `SELECT` deixou de ser um laço fixo no executor. Agora ele vira uma **árvore de operadores no modelo iterador** (Volcano), e um planejador escolhe entre **varredura sequencial** e **varredura por índice**.
+
+### O que o minidb passa a fazer
+
+```sql
+SELECT id, nome FROM aluno WHERE nota >= 7 AND (id < 10 OR nome = 'Ana');   -- WHERE completo + projeção
+CREATE INDEX idx_matricula ON aluno (matricula);                           -- índice secundário (INT)
+EXPLAIN SELECT * FROM aluno WHERE matricula = 20260001;                    -- mostra o plano
+EXPLAIN ANALYZE SELECT * FROM aluno WHERE matricula = 20260001;            -- executa e conta páginas
+```
+
+- Comparações `=`, `<>` (ou `!=`), `<`, `<=`, `>`, `>=` entre coluna e valor, ou entre duas colunas.
+- `AND`, `OR`, `NOT` e parênteses. Precedência: `NOT` > `AND` > `OR`.
+- `SELECT col1, col2` além de `SELECT *`.
+- `CREATE INDEX` responde `OK n`, com `n` = linhas já indexadas. Todo `INSERT` seguinte mantém o índice.
+
+### Modelo iterador
+
+Todo operador tem `abre()`, `proximo()` e `fecha()`. O topo pede uma linha por vez, e cada operador pede ao filho. Nenhum operador monta a lista inteira em memória.
+
+```
+Projecao(nome)                         escolhe as colunas
+  Filtro(nota > 5)                     deixa passar só o que satisfaz o resto do WHERE
+    VarreduraIndice(aluno.idx: 10 <= matricula < 20)
+        └─ índice (árvore B+ com repetidas): desce uma vez, anda pelas folhas da faixa
+        └─ para cada rowid: busca a linha na árvore da tabela
+```
+
+| Operador | O que faz |
+|---|---|
+| `VarreduraSequencial` | Lê a árvore da tabela folha por folha (ordem de rowid). |
+| `VarreduraIndice` | Percorre só a faixa `[início, fim]` do índice e busca cada linha pelo rowid. |
+| `Filtro` | Avalia o predicado (compilado uma vez, com tipos já conferidos). |
+| `Projecao` | Monta a linha só com as colunas pedidas. |
+
+### Como o planejador escolhe
+
+1. Quebra o `WHERE` nas partes ligadas por `AND` do nível de cima.
+2. Uma parte serve ao índice se for `coluna_indexada op inteiro` (ou `inteiro op coluna`), com `op` em `=`, `<`, `<=`, `>`, `>=`.
+3. Se houver, usa `VarreduraIndice` (preferindo a coluna com `=`). As partes da mesma coluna viram uma faixa: `id >= 10 AND id < 20` → `10 <= id < 20`.
+4. O resto do `WHERE` vira um `Filtro` em cima.
+5. `OR`, `NOT`, `<>` e colunas sem índice ficam com `VarreduraSequencial` + `Filtro`.
+
+### Índice secundário
+
+- É uma árvore B+ do M3 com `permite_duplicadas=True`: chave = valor da coluna, valor = rowid (8 bytes).
+- Fica registrado no catálogo (página 0), logo depois das tabelas. Bancos antigos abrem com 0 índices.
+- Só em colunas `INT`, porque a chave da árvore é um inteiro de 8 bytes.
+
+### Demonstração
+
+```bash
+python gera_dados_demo.py | python minidb.py demo.db     # cria a tabela aluno com 20000 linhas
+python minidb.py demo.db --eco < demo.sql                # roteiro da apresentação
+```
+
+Trecho da saída:
+
+```
+minidb> EXPLAIN ANALYZE SELECT * FROM aluno WHERE matricula = 20272345;
+Projecao(*)  [linhas=1]
+  Filtro(matricula = 20272345)  [linhas=1]
+    VarreduraSequencial(aluno)  [linhas=20000]
+páginas lidas: 514
+
+minidb> CREATE INDEX idx_matricula ON aluno (matricula);
+OK 20000
+
+minidb> EXPLAIN ANALYZE SELECT * FROM aluno WHERE matricula = 20272345;
+Projecao(*)  [linhas=1]
+  VarreduraIndice(aluno.idx_matricula: matricula = 20272345)  [linhas=1]
+páginas lidas: 5
+```
+
+### Arquivos novos e alterados
+
+| Arquivo | Mudança |
+|---|---|
+| `operadores.py` | **Novo.** Operadores iteradores e compilação do predicado. |
+| `planejador.py` | **Novo.** Escolha entre varredura sequencial e por índice. |
+| `tokenizador.py` | Operadores `< <= > >= <> !=` e palavras `AND OR NOT INDEX ON EXPLAIN ANALYZE`. |
+| `analisador.py` | Árvore de expressão do `WHERE`, projeção, `CREATE INDEX` e `EXPLAIN`. |
+| `arvore_bmais.py` | Chaves repetidas e `varre_desde(chave)`. |
+| `catalogo.py` | Índices guardados na página 0. |
+| `executor.py` | `SELECT` pela árvore de operadores; cria e mantém índices; `EXPLAIN`. |
+| `minidb.py` | Opção `--eco` para a demonstração. |
+
+### Testes
+
+```bash
+python test_topico1.py
+```
+
+```
+[OK] Teste 1 - Parser do WHERE (precedência de NOT, AND, OR e parênteses)
+[OK] Teste 2 - Modelo iterador: abre/proximo/fecha devolvem uma linha por vez
+[OK] Teste 3 - 300 WHERE aleatórios: mesmo resultado com e sem índice (139 usaram índice)
+[OK] Teste 4 - id = 12345 em 20000 linhas: 236 páginas sem índice, 4 com índice
+[OK] Teste 5 - EXPLAIN: faixa no índice, filtro com o resto, OR e <> sem índice
+[OK] Teste 6 - Índice persiste no catálogo e é mantido pelos INSERT seguintes
+[OK] Teste 7 - Índice com 2000 repetições por chave espalhadas em várias folhas
+[OK] Teste 8 - Erros de tipo, coluna, tabela e índice repetido
+
+Todos os testes do Tópico 1 passaram com sucesso!
+```
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
 ## Estrutura do repositório
 
 ```
@@ -398,12 +509,17 @@ Todos os testes do M4 passaram com sucesso!
 ├── tokenizador.py    # M4 - tokenizador SQL
 ├── analisador.py     # M4 - parser
 ├── catalogo.py       # M4 - catálogo na página 0
-├── executor.py       # M4 - execução de CREATE TABLE / INSERT / SELECT
+├── executor.py       # M4 + T1 - execução dos comandos
+├── operadores.py     # T1 - operadores no modelo iterador
+├── planejador.py     # T1 - varredura sequencial ou por índice
 ├── minidb.py         # M4 - ponto de entrada (stdin -> stdout)
 ├── consultas.sql     # exemplo de entrada
+├── demo.sql          # T1 - roteiro da apresentação
+├── gera_dados_demo.py# T1 - gera as 20000 linhas da demonstração
 ├── test_m2.py
 ├── test_m3.py
 ├── test_m4.py
+├── test_topico1.py
 ├── NOTES.md
 └── README.md
 ```
