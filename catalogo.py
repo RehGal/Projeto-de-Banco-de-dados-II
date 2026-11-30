@@ -6,9 +6,15 @@ Página 0:
     bytes 16+   : num_tabelas u16, e para cada tabela:
         tam u8 | nome | raiz u32 | proximo_rowid u64 | num_colunas u16
         para cada coluna: tam u8 | nome | tipo u8 (1=INT, 2=VARCHAR) | tamanho u16
+    logo depois das tabelas (tópico 1): num_indices u16, e para cada índice:
+        tam u8 | nome | tam u8 | tabela | tam u8 | coluna | raiz u32
+    Bancos antigos têm zeros depois das tabelas, então abrem com 0 índices.
+
+Índice secundário: árvore B+ com chaves repetidas, chave = valor da coluna (INT)
+e valor = rowid (8 bytes) da linha na árvore da tabela.
 """
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pager import TAM_PAGINA, TAM_CABECALHO
 from arvore_bmais import ArvoreBMais
@@ -31,11 +37,20 @@ class Coluna:
 
 
 @dataclass
+class Indice:
+    nome: str
+    tabela: str
+    coluna: str
+    raiz: int
+
+
+@dataclass
 class Tabela:
     nome: str
     colunas: list
     raiz: int
     proximo_rowid: int = 1
+    indices: dict = field(default_factory=dict)    # nome da coluna -> Indice
 
     @property
     def tam_linha(self):
@@ -112,6 +127,15 @@ class Catalogo:
                 pos += 3
                 colunas.append(Coluna(cnome, NOME_TIPO[codigo], tamanho))
             self.tabelas[nome] = Tabela(nome, colunas, raiz, proximo)
+        (n_indices,) = struct.unpack_from("<H", dados, pos)
+        pos += 2
+        for _ in range(n_indices):
+            nome, pos = _le_nome(dados, pos)
+            tabela, pos = _le_nome(dados, pos)
+            coluna, pos = _le_nome(dados, pos)
+            (raiz,) = struct.unpack_from("<I", dados, pos)
+            pos += 4
+            self.tabelas[tabela].indices[coluna] = Indice(nome, tabela, coluna, raiz)
 
     def salva(self):
         dados = bytearray(ASSINATURA) + bytes(TAM_CABECALHO - len(ASSINATURA))
@@ -122,6 +146,11 @@ class Catalogo:
             for c in t.colunas:
                 dados += _nome(c.nome)
                 dados += struct.pack("<BH", CODIGO_TIPO[c.tipo], c.tamanho)
+        indices = [i for t in self.tabelas.values() for i in t.indices.values()]
+        dados += struct.pack("<H", len(indices))
+        for i in indices:
+            dados += _nome(i.nome) + _nome(i.tabela) + _nome(i.coluna)
+            dados += struct.pack("<I", i.raiz)
         if len(dados) > TAM_PAGINA:
             raise ErroCatalogo("o catálogo não cabe na página 0")
         buf = self.cache.fixa(0)
@@ -147,6 +176,21 @@ class Catalogo:
         self.tabelas[nome] = tabela
         self.salva()
         return tabela
+
+    def cria_indice(self, nome, nome_tabela, nome_coluna):
+        """Registra um índice novo e aloca a raiz. Quem preenche é o executor."""
+        tabela = self.obtem(nome_tabela)
+        coluna = tabela.colunas[tabela.indice_coluna(nome_coluna)]
+        if coluna.tipo != "INT":
+            raise ErroCatalogo(f"índice só é suportado em coluna INT ('{nome_coluna}' é {coluna.tipo})")
+        for t in self.tabelas.values():
+            if any(i.nome == nome for i in t.indices.values()):
+                raise ErroCatalogo(f"índice '{nome}' já existe")
+        if nome_coluna in tabela.indices:
+            raise ErroCatalogo(f"a coluna '{nome_coluna}' já tem o índice '{tabela.indices[nome_coluna].nome}'")
+        indice = Indice(nome, nome_tabela, nome_coluna, ArvoreBMais.cria(self.cache))
+        tabela.indices[nome_coluna] = indice
+        return indice
 
     def obtem(self, nome):
         if nome not in self.tabelas:
