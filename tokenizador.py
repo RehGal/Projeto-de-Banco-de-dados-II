@@ -4,8 +4,10 @@ from dataclasses import dataclass
 PALAVRAS_CHAVE = {
     "CREATE", "TABLE", "INSERT", "INTO", "VALUES", "SELECT", "FROM", "WHERE",
     "INT", "INTEGER", "VARCHAR", "CHAR",
+    "AND", "OR", "NOT", "INDEX", "ON", "EXPLAIN", "ANALYZE",
 }
-SIMBOLOS = set("(),;*=")
+SIMBOLOS = set("(),;*=<>")
+SIMBOLOS_DUPLOS = {"<=", ">=", "<>", "!="}
 
 
 class ErroSintaxe(Exception):
@@ -55,6 +57,9 @@ def tokeniza(sql):
                 chars.append(sql[i])
                 i += 1
             tokens.append(Token("TEXTO", "".join(chars), inicio))
+        elif sql[i:i + 2] in SIMBOLOS_DUPLOS:
+            tokens.append(Token("SIMBOLO", sql[i:i + 2], i))
+            i += 2
         elif c in SIMBOLOS:
             tokens.append(Token("SIMBOLO", c, i))
             i += 1
