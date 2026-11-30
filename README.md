@@ -244,13 +244,69 @@ Em um cenário com **20 páginas** (510 slots de 8 bytes por página) percorrida
 
 Garantir o controle de posse e ciclo de vida dos *frames* em memória por meio do par `fixa` e `solta` (*pin/unpin*) combinado com a devolução direta da referência mutável (`bytearray`) do *frame*, em vez de retornar cópias. Como várias operações podem ler ou alterar a mesma página antes que ela desça ao disco, manter um contador de fixação (`pin_count`) por *frame* e integrar a política LRU (`OrderedDict`) exigiu cuidado para nunca expulsar uma página ainda em uso e, ao mesmo tempo, garantir que qualquer página marcada como suja (`dirty`) seja gravada no disco via `Pager` antes de o *frame* ser reutilizado.
 
-### Estrutura do repositório
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+## Módulo 3 — Árvore B+
+
+Índice em disco do **minidb**. A `ArvoreBMais` guarda pares `(chave inteira de 8 bytes, valor de tamanho fixo)` em nós de uma página cada. Todo acesso a página passa pelo `CachePaginas` (M2), com `fixa`/`solta`, e nunca direto pelo `Pager`.
+
+### Formato do nó
 
 ```
-.
-├── pager.py
-├── cache.py
-├── test_m2.py
-├── NOTES.md
-└── README.md
+| Cabeçalho (16 B)                                              | Células ...              |
+| tipo u8 | reservado u8 | num_chaves u16 | ligação u32 | 8 B reservados (LSN) |
+```
+
+| Tipo | Ligação | Célula | Capacidade (página de 4096 B) |
+|---|---|---|---|
+| Folha | próxima folha | `chave i64` + `valor` | 255 células com valor de 8 B |
+| Interno | filho mais à direita | `filho u32` + `chave i64` | 340 chaves |
+
+O cabeçalho tem os mesmos 16 bytes do M1, e os bytes 8–15 continuam reservados para o LSN.
+
+Convenção das chaves: `filhos[i]` guarda as chaves `< chaves[i]` e `filhos[i+1]` guarda as chaves `>= chaves[i]`.
+
+### Inserção com divisão
+
+```
+Folha cheia (máx. 3) recebe 4:   [1 2 3 4]
+                                     │ divide ao meio
+                     [1 2] ──próxima──► [3 4]      a chave 3 é COPIADA para o pai
+                            \        /
+                              [ 3 ]                 nova raiz (mesma página da antiga)
+
+Nó interno cheio:  a chave do meio SOBE para o pai e sai do nó.
+```
+
+- A inserção é recursiva. Quando um nó divide, ele devolve `(chave_separadora, página_direita)` ao pai, e por isso os nós não precisam de ponteiro para o pai.
+- Quando a raiz divide, o conteúdo dela é copiado para uma página nova e a página original vira um nó interno. **A raiz nunca muda de página.**
+- As folhas são ligadas entre si, então `varre()` lê todos os registros em ordem sem voltar aos nós internos.
+
+### API
+
+| Método | Descrição |
+|---|---|
+| `ArvoreBMais.cria(cache)` | Aloca uma raiz vazia e devolve o número da página. |
+| `ArvoreBMais(cache, raiz, tam_valor, max_folha=None, max_interno=None)` | Abre a árvore. O fanout padrão vem do tamanho da página; os testes usam valores pequenos para forçar divisões. |
+| `busca(chave)` | Devolve o valor, ou `None` se a chave não existir. |
+| `insere(chave, valor)` | Insere a chave, dividindo os nós que estourarem. Chave repetida levanta `ChaveDuplicadaError`. |
+| `varre()` | Gera os pares `(chave, valor)` em ordem crescente. |
+| `altura()` | Número de níveis da árvore. |
+
+### Testes
+
+```bash
+python test_m3.py
+```
+
+```
+[OK] Teste 1 - Busca e inserção em folha sem divisão
+[OK] Teste 2 - Divisão de folha cria nova raiz
+[OK] Teste 3 - Divisão de nó interno (altura 5, raiz na mesma página)
+[OK] Teste 4 - Chave duplicada levanta erro
+[OK] Teste 5 - 5000 chaves aleatórias: varredura ordenada e buscas corretas
+[OK] Teste 6 - Fanout real (255 por folha, 340 por nó interno) e persistência após reabrir
+
+Todos os testes do M3 passaram com sucesso!
 ```
