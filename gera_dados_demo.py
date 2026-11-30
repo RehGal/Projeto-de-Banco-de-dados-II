@@ -7,7 +7,7 @@ import sys
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
 rng = random.Random(2026)
-nomes = ["Ana", "Bia", "Caio", "Duda", "Enzo", "Gabi", "Hugo", "Iara", "Joao", "Kaique", "Leo", "Renata"]
+nomes = ["Ana", "Bia", "Caio", "Duda", "Enzo", "Gabi", "Hugo", "Iara", "Joao", "Leo", "Lia", "Theo"]
 
 print("CREATE TABLE aluno (id INT, matricula INT, nota INT, nome VARCHAR(20));")
 for inicio in range(0, N, 1000):

@@ -1,6 +1,6 @@
 -- ===== 1. WHERE completo: comparações, AND, OR, NOT e projeção =====
 SELECT id, nome, nota FROM aluno WHERE id <= 5;
-SELECT id, nome FROM aluno WHERE nota = 10 AND nome = 'Kaique' AND id < 300;
+SELECT id, nome FROM aluno WHERE nota = 10 AND nome = 'Leo' AND id < 300;
 SELECT id, nota FROM aluno WHERE (id = 1 OR id = 2) AND NOT nota < 0;
 -- ===== 2. Sem índice: varredura sequencial lê a tabela toda =====
 EXPLAIN SELECT * FROM aluno WHERE matricula = 20272345;
