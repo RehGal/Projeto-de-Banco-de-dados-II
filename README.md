@@ -310,3 +310,100 @@ python test_m3.py
 
 Todos os testes do M3 passaram com sucesso!
 ```
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+## Módulo 4 — Tokenizador, parser e catálogo
+
+Primeira versão do **minidb** que executa SQL de ponta a ponta. O programa lê comandos da entrada padrão, um por linha, e imprime o resultado no formato do enunciado.
+
+### Como rodar
+
+```bash
+python minidb.py dados.db < consultas.sql                    # CMD, Linux, macOS
+Get-Content consultas.sql | python minidb.py dados.db        # PowerShell
+```
+
+```
+CREATE TABLE aluno (id INT, matricula INT);   →  OK
+INSERT INTO aluno VALUES (1, 20260001);       →  OK 1
+SELECT * FROM aluno WHERE id = 1;             →  1|20260001
+                                                 (1 linha)
+```
+
+- Tipos: `INT` (8 bytes) e `VARCHAR(n)` (n bytes, de 1 a 255).
+- `INSERT` aceita várias tuplas: `VALUES (1, 2), (3, 4)` → `OK 2`.
+- `WHERE coluna = valor` funciona como filtro simples, sobre uma varredura completa.
+- Erros saem como `ERRO: <mensagem>`. Linhas vazias e linhas que começam com `--` são ignoradas.
+
+### Caminho de um comando
+
+```
+stdin ──► minidb.py
+            └─► executor.BancoDeDados.executa(sql)
+                  ├─► analisador.analisa() ──► tokenizador.tokeniza()
+                  ├─► catalogo.Catalogo      (tabelas, colunas, raiz, próximo rowid)   página 0
+                  └─► arvore_bmais.ArvoreBMais (insere / varre)                         páginas 1+
+                        └─► cache.CachePaginas (fixa / solta / sincroniza)
+                              └─► pager.Pager (le_pagina / escreve_pagina / aloca)  ──► dados.db
+```
+
+| Arquivo | Papel |
+|---|---|
+| `tokenizador.py` | Quebra a linha em tokens: palavras-chave, identificadores, inteiros, textos `'...'` e símbolos `( ) , ; * =`. |
+| `analisador.py` | Parser descendente recursivo que gera `CriaTabela`, `Insere` ou `Seleciona`. |
+| `catalogo.py` | Esquema das tabelas, guardado na página 0, e conversão das linhas para bytes (e de volta). |
+| `executor.py` | Executa cada comando e grava no disco (`sincroniza`) ao final de cada comando bem-sucedido. |
+| `minidb.py` | Ponto de entrada: lê o stdin e imprime as saídas. |
+
+### Catálogo em disco (página 0)
+
+```
+| "MINIDB01" (8 B) | reservado (8 B) | num_tabelas u16 | tabela 1 | tabela 2 | ...
+tabela = tam u8 | nome | raiz u32 | próximo_rowid u64 | num_colunas u16 | colunas...
+coluna = tam u8 | nome | tipo u8 (1=INT, 2=VARCHAR) | tamanho u16
+```
+
+Cada tabela é uma árvore B+ (M3) cuja chave é um `rowid` interno, que cresce a cada inserção. O valor guardado é a linha codificada com tamanho fixo.
+
+### Testes
+
+```bash
+python test_m4.py
+```
+
+```
+[OK] Teste 1 - Tokenizador (palavras-chave, identificadores, números, textos, erros)
+[OK] Teste 2 - Parser de CREATE TABLE, INSERT e SELECT (e erros de sintaxe)
+[OK] Teste 3 - Exemplo do enunciado de ponta a ponta
+[OK] Teste 4 - SELECT * com tabela vazia e com várias linhas
+[OK] Teste 5 - Catálogo persiste em disco entre execuções
+[OK] Teste 6 - 3000 linhas (divisões na árvore B+) lidas em ordem de inserção
+[OK] Teste 7 - Erros de tabela, coluna, tipo e tamanho
+
+Todos os testes do M4 passaram com sucesso!
+```
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+## Estrutura do repositório
+
+```
+.
+├── pager.py          # M1 - páginas de 4096 bytes em disco
+├── cache.py          # M2 - buffer pool LRU com pin/unpin e bit de sujeira
+├── arvore_bmais.py   # M3 - árvore B+ (busca, inserção, divisão de nó)
+├── tokenizador.py    # M4 - tokenizador SQL
+├── analisador.py     # M4 - parser
+├── catalogo.py       # M4 - catálogo na página 0
+├── executor.py       # M4 - execução de CREATE TABLE / INSERT / SELECT
+├── minidb.py         # M4 - ponto de entrada (stdin -> stdout)
+├── consultas.sql     # exemplo de entrada
+├── test_m2.py
+├── test_m3.py
+├── test_m4.py
+├── NOTES.md
+└── README.md
+```
