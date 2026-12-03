@@ -3,7 +3,7 @@ import subprocess
 import sys
 
 from tokenizador import ErroSintaxe, tokeniza
-from analisador import CriaTabela, DefColuna, Insere, Seleciona, analisa
+from analisador import CriaTabela, DefColuna, Insere, Seleciona, Comparacao, Col, Lit, analisa
 
 PASTA = os.path.dirname(os.path.abspath(__file__))
 
@@ -42,8 +42,8 @@ def teste_2_parser():
         "aluno", [DefColuna("id", "INT", 8), DefColuna("nome", "VARCHAR", 20)])
     assert analisa("INSERT INTO t VALUES (1, 2), (3, 4)") == Insere("t", [[1, 2], [3, 4]])
     assert analisa("SELECT * FROM t;") == Seleciona("t")
-    assert analisa("SELECT * FROM t WHERE id = 1") == Seleciona("t", ("id", 1))
-    for ruim in ("CREATE TABLE t ()", "INSERT INTO t (1)", "SELECT id FROM t",
+    assert analisa("SELECT * FROM t WHERE id = 1") == Seleciona("t", Comparacao("=", Col("id"), Lit(1)))
+    for ruim in ("CREATE TABLE t ()", "INSERT INTO t (1)", "SELECT FROM t",
                  "SELECT * FROM t extra", "DROP TABLE t", "CREATE TABLE t (a FLOAT)"):
         try:
             analisa(ruim)

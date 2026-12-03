@@ -4,7 +4,15 @@ create  := CREATE TABLE ident '(' coluna (',' coluna)* ')' [';']
 coluna  := ident (INT | INTEGER | VARCHAR '(' inteiro ')' | CHAR '(' inteiro ')')
 insert  := INSERT INTO ident VALUES tupla (',' tupla)* [';']
 tupla   := '(' literal (',' literal)* ')'
-select  := SELECT '*' FROM ident [WHERE ident '=' literal] [';']
+index   := CREATE INDEX ident ON ident '(' ident ')' [';']
+explain := EXPLAIN [ANALYZE] select
+select  := SELECT ('*' | ident (',' ident)*) FROM ident [WHERE expr] [';']
+
+expr    := termo (OR termo)*                      OR tem a menor precedência
+termo   := fator (AND fator)*
+fator   := NOT fator | '(' expr ')' | operando op operando
+operando:= ident | literal
+op      := = | <> | != | < | <= | > | >=
 """
 from dataclasses import dataclass
 
@@ -31,9 +39,78 @@ class Insere:
 
 
 @dataclass
+class CriaIndice:
+    nome: str
+    tabela: str
+    coluna: str
+
+
+# ---------- árvore da expressão do WHERE ----------
+@dataclass
+class Col:
+    nome: str
+
+    def __str__(self):
+        return self.nome
+
+
+@dataclass
+class Lit:
+    valor: object
+
+    def __str__(self):
+        if isinstance(self.valor, str):
+            return "'" + self.valor.replace("'", "''") + "'"
+        return str(self.valor)
+
+
+@dataclass
+class Comparacao:
+    op: str          # "=", "<>", "<", "<=", ">", ">="  ("!=" vira "<>")
+    esq: object      # Col ou Lit
+    dir: object
+
+    def __str__(self):
+        return f"{self.esq} {self.op} {self.dir}"
+
+
+@dataclass
+class E:
+    esq: object
+    dir: object
+
+    def __str__(self):
+        return f"{self.esq} AND {self.dir}"
+
+
+@dataclass
+class Ou:
+    esq: object
+    dir: object
+
+    def __str__(self):
+        return f"({self.esq} OR {self.dir})"
+
+
+@dataclass
+class Nao:
+    expr: object
+
+    def __str__(self):
+        return f"NOT ({self.expr})"
+
+
+@dataclass
 class Seleciona:
     tabela: str
-    filtro: tuple = None    # (coluna, valor) ou None
+    filtro: object = None     # árvore da expressão do WHERE ou None
+    colunas: list = None      # None significa '*'
+
+
+@dataclass
+class Explica:
+    consulta: Seleciona
+    executa: bool = False     # EXPLAIN ANALYZE executa a consulta e conta páginas
 
 
 class Analisador:
@@ -67,6 +144,10 @@ class Analisador:
         tok = self.atual
         if tok.tipo == "PALAVRA" and tok.valor == "CREATE":
             comando = self._create()
+        elif tok.tipo == "PALAVRA" and tok.valor == "EXPLAIN":
+            self._avanca()
+            executa = self._aceita("PALAVRA", "ANALYZE") is not None
+            comando = Explica(self._select(), executa)
         elif tok.tipo == "PALAVRA" and tok.valor == "INSERT":
             comando = self._insert()
         elif tok.tipo == "PALAVRA" and tok.valor == "SELECT":
@@ -79,6 +160,14 @@ class Analisador:
 
     def _create(self):
         self._espera("PALAVRA", "CREATE")
+        if self._aceita("PALAVRA", "INDEX"):
+            nome = self._espera("IDENT").valor
+            self._espera("PALAVRA", "ON")
+            tabela = self._espera("IDENT").valor
+            self._espera("SIMBOLO", "(")
+            coluna = self._espera("IDENT").valor
+            self._espera("SIMBOLO", ")")
+            return CriaIndice(nome, tabela, coluna)
         self._espera("PALAVRA", "TABLE")
         nome = self._espera("IDENT").valor
         self._espera("SIMBOLO", "(")
@@ -127,15 +216,55 @@ class Analisador:
 
     def _select(self):
         self._espera("PALAVRA", "SELECT")
-        self._espera("SIMBOLO", "*")
+        colunas = None
+        if not self._aceita("SIMBOLO", "*"):
+            colunas = [self._espera("IDENT").valor]
+            while self._aceita("SIMBOLO", ","):
+                colunas.append(self._espera("IDENT").valor)
         self._espera("PALAVRA", "FROM")
         nome = self._espera("IDENT").valor
         filtro = None
         if self._aceita("PALAVRA", "WHERE"):
-            coluna = self._espera("IDENT").valor
-            self._espera("SIMBOLO", "=")
-            filtro = (coluna, self._literal())
-        return Seleciona(nome, filtro)
+            filtro = self._expr()
+        return Seleciona(nome, filtro, colunas)
+
+    # ---------- expressão do WHERE (descendente recursivo, por precedência) ----------
+    def _expr(self):
+        no = self._termo()
+        while self._aceita("PALAVRA", "OR"):
+            no = Ou(no, self._termo())
+        return no
+
+    def _termo(self):
+        no = self._fator()
+        while self._aceita("PALAVRA", "AND"):
+            no = E(no, self._fator())
+        return no
+
+    def _fator(self):
+        if self._aceita("PALAVRA", "NOT"):
+            return Nao(self._fator())
+        if self._aceita("SIMBOLO", "("):
+            no = self._expr()
+            self._espera("SIMBOLO", ")")
+            return no
+        esq = self._operando()
+        tok = self.atual
+        if tok.tipo != "SIMBOLO" or tok.valor not in OPERADORES:
+            achado = tok.valor if tok.tipo != "FIM" else "fim da linha"
+            raise ErroSintaxe(f"esperado operador de comparação, encontrado {achado} (posição {tok.pos})")
+        self._avanca()
+        op = "<>" if tok.valor == "!=" else tok.valor
+        return Comparacao(op, esq, self._operando())
+
+    def _operando(self):
+        tok = self._aceita("IDENT")
+        if tok:
+            return Col(tok.valor)
+        return Lit(self._literal())
+
+
+OPERADORES = {"=", "<>", "!=", "<", "<=", ">", ">="}
 
 
 def analisa(sql):

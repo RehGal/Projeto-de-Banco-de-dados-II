@@ -10,6 +10,11 @@ Interno: [filho u32 | chave i64] * n   (+ filho da direita no cabeçalho)
 
 Convenção: filhos[i] guarda chaves < chaves[i]; filhos[i+1] guarda chaves >= chaves[i].
 A raiz nunca muda de página, então o catálogo só precisa guardar o número dela uma vez.
+
+Índice secundário (tópico 1): com permite_duplicadas=True a mesma chave pode aparecer
+várias vezes. Uma chave repetida entra depois das iguais (bisect_right), e uma divisão
+pode deixar cópias dela na folha da esquerda. Por isso varre_desde() desce com bisect_left:
+assim ela chega na primeira ocorrência e segue pelas folhas ligadas.
 """
 import struct
 from bisect import bisect_left, bisect_right
@@ -41,8 +46,10 @@ class No:
 
 
 class ArvoreBMais:
-    def __init__(self, cache, raiz, tam_valor, max_folha=None, max_interno=None):
+    def __init__(self, cache, raiz, tam_valor, max_folha=None, max_interno=None,
+                 permite_duplicadas=False):
         self.cache = cache
+        self.permite_duplicadas = permite_duplicadas
         self.raiz = raiz
         self.tam_valor = tam_valor
         espaco = TAM_PAGINA - TAM_CABECALHO
@@ -135,6 +142,23 @@ class ArvoreBMais:
                 return
             no = self._carrega(no.proxima)
 
+    def varre_desde(self, chave):
+        """Devolve (chave, valor) em ordem, começando na primeira chave >= chave.
+
+        É a base da varredura por índice: desce uma vez da raiz até a folha certa
+        e depois só anda pelas ligações entre folhas, sem voltar aos nós internos.
+        """
+        no = self._carrega(self.raiz)
+        while not no.folha:
+            no = self._carrega(no.filhos[bisect_left(no.chaves, chave)])
+        i = bisect_left(no.chaves, chave)
+        while True:
+            yield from zip(no.chaves[i:], no.valores[i:])
+            if no.proxima == SEM_PAGINA:
+                return
+            no = self._carrega(no.proxima)
+            i = 0
+
     def altura(self):
         h, no = 1, self._carrega(self.raiz)
         while not no.folha:
@@ -164,9 +188,12 @@ class ArvoreBMais:
         """Insere na subárvore. Devolve (chave_separadora, pagina_direita) se o nó dividiu."""
         no = self._carrega(pagina)
         if no.folha:
-            i = bisect_left(no.chaves, chave)
-            if i < len(no.chaves) and no.chaves[i] == chave:
-                raise ChaveDuplicadaError(f"Chave {chave} já existe.")
+            if self.permite_duplicadas:
+                i = bisect_right(no.chaves, chave)       # repetida entra depois das iguais
+            else:
+                i = bisect_left(no.chaves, chave)
+                if i < len(no.chaves) and no.chaves[i] == chave:
+                    raise ChaveDuplicadaError(f"Chave {chave} já existe.")
             no.chaves.insert(i, chave)
             no.valores.insert(i, valor)
             if len(no.chaves) <= self.max_folha:
